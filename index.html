@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="id"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Kamera HP - Studio Live</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#111418;color:#e8ebf0;font:15px system-ui,sans-serif;padding:10px}
+video{width:100%;max-height:60vh;background:#000;border-radius:6px}
+#status{padding:10px;margin:8px 0;background:#252b33;border-radius:6px;text-align:center;font-weight:700}
+#status.ok{background:#c8102e}
+.baris{display:flex;gap:6px;margin:6px 0}
+button,select,.file{flex:1;font:inherit;color:inherit;background:#252b33;border:1px solid #454e5b;border-radius:6px;padding:12px 4px;text-align:center}
+button.on{background:#e07b00}
+input[type=file]{display:none}input:not([type=file]){flex:1;min-width:0;font:inherit;color:inherit;background:#252b33;border:1px solid #454e5b;border-radius:6px;padding:12px}details{margin:8px 0}
+</style></head><body>
+<video id="v" autoplay playsinline muted></video>
+<div id="status">Menyiapkan kamera...</div>
+<div class="baris"><input id="pass" type="password" placeholder="Password HP"><button id="masuk">Sambungkan</button></div>
+<div class="baris"><button id="belakang" class="on">Kamera belakang</button><button id="depan">Kamera depan</button></div>
+<div class="baris"><label class="file">🎞️ Kirim file video<input id="file" type="file" accept="video/*"></label><button id="mute">Matikan mic</button></div>
+<div class="baris"><select id="mutu"><option value="360">Hemat kuota 360p</option><option value="480" selected>Sedang 480p</option><option value="720">Tajam 720p</option></select><button id="ulang">Sambung ulang</button></div>
+<details><summary>Live langsung dari HP ke penonton</summary>
+<div class="baris"><input id="passLive" type="password" placeholder="Kunci studio (untuk penonton)"></div>
+<div class="baris"><label>Batas penonton <input id="batas" type="number" min="1" max="10" value="3"></label><button id="live">MULAI LIVE</button></div>
+<div id="infoLive">Belum live</div></details>
+<details><summary>Pengaturan room dan TURN</summary>
+<div class="baris"><input id="room" value="live1" placeholder="Nama room"></div>
+<div class="baris"><input id="turnUrl" placeholder="turn:alamat:port"></div>
+<div class="baris"><input id="turnUser" placeholder="User TURN"><input id="turnPass" type="password" placeholder="Password TURN"></div></details>
+<small>Biarkan layar HP tetap menyala dan halaman ini terbuka selama siaran.</small>
+<script>
+const $=id=>document.getElementById(id);
+const URL_HP='https://script.google.com/macros/s/AKfycbxa-1LHxSg1FKzRJltakZx-I4KQnGYpOC7_VMR_XbcRNlIldOY4tCLoP0nW7OchZFj-/exec';
+const URL_LIVE='https://script.google.com/macros/s/AKfycbyaBsx0pBDJrZEhyK8nTLwkc4gonV-_vM3PIvh9EWHLxWnytxUvmAOb6EMydtP2LQoW/exec';
+['pass','passLive','room','turnUrl','turnUser','turnPass','batas'].forEach(i=>{
+  try{$(i).value=localStorage.getItem('hp_'+i)||$(i).value}catch(e){}
+  $(i).addEventListener('change',()=>{try{localStorage.setItem('hp_'+i,$(i).value)}catch(e){}});
+});
+const ice=()=>{const l=[{urls:'stun:stun.l.google.com:19302'}],u=$('turnUrl').value.trim();
+  if(u)l.push({urls:u,username:$('turnUser').value,credential:$('turnPass').value});return{iceServers:l}};
+let cfg;
+const baca=()=>cfg={api:URL_HP,room:$('room').value+'-hp',key:$('pass').value,ice:ice()};
+const id='hp-'+Math.random().toString(36).slice(2,9);
+let pc, stream, sumberFile, arah='environment', micNyala=true, ke=0, timer;
+const status=(t,ok)=>{$('status').textContent=t;$('status').classList.toggle('ok',!!ok)};
+async function api(body){
+  const r=await fetch(cfg.api,{method:'POST',body:JSON.stringify({room:cfg.room,key:cfg.key,...body})});
+  let j;try{j=await r.json()}catch(e){throw new Error('Apps Script tidak menjawab dengan benar')}
+  if(j.error)throw new Error(j.error);return j;
+}
+const tungguIce=p=>new Promise(ok=>{setTimeout(ok,3000);p.onicegatheringstatechange=()=>p.iceGatheringState==='complete'&&ok()});
+const ukuran=()=>{const t=+$('mutu').value;return{width:{ideal:Math.round(t*16/9)},height:{ideal:t},frameRate:{ideal:24}}};
+function ganti(s){
+  stream=s;$('v').srcObject=s;$('v').play().catch(()=>{});
+  s.getAudioTracks().forEach(t=>t.enabled=micNyala);
+  [pc,...penonton.values()].forEach(p=>p&&p.getSenders().forEach(x=>{const t=s.getTracks().find(t=>t.kind===x.kind_);if(t)x.replaceTrack(t).catch(()=>{})}));
+}
+function berhentiLama(){
+  if(stream)stream.getTracks().forEach(t=>t.stop());
+  if(sumberFile){sumberFile.pause();URL.revokeObjectURL(sumberFile.src);sumberFile=null}
+}
+async function kamera(){
+  if(!navigator.mediaDevices)throw new Error('Buka link di Chrome/Safari lewat https, bukan dari dalam WhatsApp');
+  berhentiLama();
+  ganti(await navigator.mediaDevices.getUserMedia({video:{facingMode:arah,...ukuran()},audio:{echoCancellation:true,noiseSuppression:true}}));
+  $('belakang').classList.toggle('on',arah==='environment');$('depan').classList.toggle('on',arah==='user');
+}
+async function sambung(){
+  clearTimeout(timer);
+  const n=++ke;if(pc)pc.close();
+  status('Menyambung ke studio...');
+  try{
+    const p=pc=new RTCPeerConnection(cfg.ice);
+    for(const jenis of ['video','audio']){
+      const t=stream.getTracks().find(t=>t.kind===jenis);
+      const s=p.addTransceiver(t||jenis,{direction:'sendonly',streams:[stream]}).sender;s.kind_=jenis;
+    }
+    p.onconnectionstatechange=()=>{
+      if(n!==ke)return;
+      const c=p.connectionState;
+      if(c==='connected'){clearTimeout(timer);status('🔴 TERSAMBUNG KE STUDIO',true)}
+      if(c==='disconnected')status('Sinyal terputus, menunggu...');
+      if(c==='failed'){status('Gagal tersambung, mencoba lagi...');clearTimeout(timer);timer=setTimeout(sambung,4000)}
+    };
+    await p.setLocalDescription(await p.createOffer());await tungguIce(p);
+    if(n!==ke)return;
+    await api({action:'send',to:'studio',msg:{type:'hp_offer',id,ke:n,nama:'HP',sdp:p.localDescription.sdp}});
+    status('Menunggu jawaban studio...');
+    timer=setTimeout(sambung,45000);
+    while(n===ke&&!p.remoteDescription){
+      const {msgs}=await api({action:'poll',to:id});
+      const m=(msgs||[]).find(m=>m.type==='answer'&&m.ke===n);
+      if(m&&n===ke){await p.setRemoteDescription({type:'answer',sdp:m.sdp});break}
+      await new Promise(ok=>setTimeout(ok,1200));
+    }
+  }catch(e){
+    if(n!==ke)return;
+    status('Gagal: '+e.message);clearTimeout(timer);timer=setTimeout(sambung,6000);
+  }
+}
+const coba=f=>f().catch(e=>status('Gagal: '+e.message));
+$('belakang').onclick=()=>{arah='environment';coba(kamera)};
+$('depan').onclick=()=>{arah='user';coba(kamera)};
+$('mutu').onchange=()=>coba(kamera);
+const mulaiStudio=()=>{
+  if(!$('pass').value)return status('Isi password HP lalu tekan Sambungkan');
+  if(!stream)return status('Kamera belum siap');
+  baca();sambung();
+};
+$('ulang').onclick=$('masuk').onclick=mulaiStudio;
+// ===== Live dari HP ke penonton =====
+const penonton=new Map();let hidup=false,sesi=0;
+async function apiLive(body){
+  const r=await fetch(URL_LIVE,{method:'POST',body:JSON.stringify({room:$('room').value,key:$('passLive').value,...body})});
+  let j;try{j=await r.json()}catch(e){throw new Error('Script penonton tidak menjawab dengan benar')}
+  if(j.error)throw new Error(j.error);return j;
+}
+async function layani(idP){
+  if(penonton.size>=Math.max(1,+$('batas').value||3))return;
+  const p=new RTCPeerConnection(ice());penonton.set(idP,p);
+  stream.getTracks().forEach(t=>{p.addTrack(t,stream).kind_=t.kind});
+  const buang=()=>{p.close();if(penonton.get(idP)===p)penonton.delete(idP)};
+  p.onconnectionstatechange=()=>{if(['failed','closed','disconnected'].includes(p.connectionState))buang()};
+  setTimeout(()=>{if(p.connectionState!=='connected')buang()},30000);
+  await p.setLocalDescription(await p.createOffer());await tungguIce(p);
+  await apiLive({action:'send',to:idP,msg:{type:'offer',sdp:p.localDescription.sdp}});
+}
+async function putar(n){
+  if(!hidup||n!==sesi)return;
+  try{
+    const {msgs}=await apiLive({action:'poll',to:'studio'});
+    for(const m of msgs){
+      if(m.type==='join')layani(m.id).catch(console.error);
+      const p=penonton.get(m.id);
+      if(m.type==='answer'&&p){
+        await p.setRemoteDescription({type:'answer',sdp:m.sdp});
+        const k=p.getSenders().find(x=>x.kind_==='video');
+        if(k){const q=k.getParameters();if(q.encodings&&q.encodings[0]){q.encodings[0].maxBitrate=600000;k.setParameters(q).catch(()=>{})}}
+      }
+    }
+    if(!hidup||n!==sesi)return;
+    $('infoLive').textContent='LIVE dari HP, penonton: '+[...penonton.values()].filter(p=>p.connectionState==='connected').length;
+    apiLive({action:'send',to:'semua',msg:{type:'tetap'}}).catch(()=>{});
+  }catch(e){$('infoLive').textContent='Gagal: '+e.message}
+  setTimeout(()=>putar(n),900);
+}
+$('live').onclick=async()=>{
+  if(!hidup){
+    if(!$('passLive').value||!stream)return alert('Isi kunci studio dan nyalakan kamera dulu');
+    hidup=true;$('live').textContent='HENTIKAN LIVE';$('live').classList.add('on');putar(++sesi);
+  }else{
+    if(!confirm('Hentikan live?'))return;
+    hidup=false;sesi++;penonton.forEach(p=>p.close());penonton.clear();
+    $('live').textContent='MULAI LIVE';$('live').classList.remove('on');$('infoLive').textContent='Live dihentikan';
+    try{await apiLive({action:'send',to:'semua',msg:{type:'stop'}})}catch(e){}
+  }
+};
+$('mute').onclick=()=>{micNyala=!micNyala;if(stream)stream.getAudioTracks().forEach(t=>t.enabled=micNyala);$('mute').textContent=micNyala?'Matikan mic':'Nyalakan mic'};
+$('file').onchange=async e=>{
+  const f=e.target.files[0];e.target.value='';if(!f)return;
+  const el=document.createElement('video');
+  if(!el.captureStream)return alert('HP/browser ini belum bisa kirim file video. Pakai Chrome di Android, atau unggah file-nya langsung di studio.');
+  el.src=URL.createObjectURL(f);el.loop=true;el.playsInline=true;
+  try{
+    await el.play();
+    const s=el.captureStream();
+    // suara file hanya dikirim, tidak diputar di speaker HP
+    const ac=new AudioContext(), tujuan=ac.createMediaStreamDestination();
+    ac.createMediaElementSource(el).connect(tujuan);
+    berhentiLama();sumberFile=el;
+    ganti(new MediaStream([...s.getVideoTracks(),...tujuan.stream.getAudioTracks()]));
+    $('belakang').classList.remove('on');$('depan').classList.remove('on');
+  }catch(x){alert('File video tidak bisa diputar: '+x.message)}
+};
+// jaga layar tetap menyala
+const jaga=()=>navigator.wakeLock&&navigator.wakeLock.request('screen').catch(()=>{});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)jaga()});
+(async()=>{
+  jaga();
+  try{await kamera()}catch(e){return status('Kamera gagal: '+e.message+'. Izinkan kamera lalu muat ulang.')}
+  mulaiStudio();
+})();
+</script></body></html>
